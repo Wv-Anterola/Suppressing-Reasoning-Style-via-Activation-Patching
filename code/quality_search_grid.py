@@ -7,12 +7,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
 import json
-import re
 import time
 
 import torch as t
 from problem_sets import MAIN_PROBLEMS
 from shared import load_model, manual_generate, tokenize_prompt
+from metrics import extract_answer, count_markers_presence, summarize_results
 
 MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
 DEVICE = "cuda" if t.cuda.is_available() else "cpu"
@@ -32,22 +32,6 @@ REASONING_TEMPLATE = (
 TEST_PROBLEMS = MAIN_PROBLEMS
 
 QUICK_PROBLEMS = TEST_PROBLEMS[:5]
-
-REASONING_MARKERS = [
-    "step",
-    "first",
-    "then",
-    "next",
-    "therefore",
-    "so",
-    "thus",
-    "because",
-    "since",
-    "let",
-    "consider",
-    "we",
-    "calculate",
-]
 
 HOOK_POINTS = {
     "resid_post": "blocks.{layer}.hook_resid_post",
@@ -151,18 +135,6 @@ def decode_response(tokenizer, output_ids, prompt_len):
     return text, int(gen_ids.numel())
 
 
-def extract_answer(text):
-    numbers = re.findall(r"\b\d+\.?\d*\b", text)
-    if numbers:
-        return numbers[-1]
-    return None
-
-
-def count_reasoning_markers(text):
-    text_lower = text.lower()
-    return sum(1 for marker in REASONING_MARKERS if marker in text_lower)
-
-
 def get_layer_outputs(model, tokens, layers, hook_point):
     with t.no_grad():
         _, cache = model.run_with_cache(tokens)
@@ -207,30 +179,6 @@ def generate_with_intervention(
         eos_token_id=eos_token_id,
         fwd_hooks=hooks,
     )
-
-
-def summarize_results(results):
-    avg_token_reduction = sum(r["changes"]["token_reduction"] for r in results) / len(results)
-    avg_marker_reduction = sum(r["changes"]["marker_reduction"] for r in results) / len(results)
-    baseline_correct_count = sum(1 for r in results if r["baseline"]["correct"])
-    intervened_correct_count = sum(1 for r in results if r["intervened"]["correct"])
-    maintained_count = sum(1 for r in results if r["changes"]["maintained_correctness"])
-
-    if avg_token_reduction > 20 and avg_marker_reduction > 2 and maintained_count >= len(results) * 0.7:
-        verdict = "EFFECTIVE"
-    elif avg_token_reduction > 10 and maintained_count >= len(results) * 0.5:
-        verdict = "MODERATE"
-    else:
-        verdict = "WEAK"
-
-    return {
-        "avg_token_reduction": float(avg_token_reduction),
-        "avg_marker_reduction": float(avg_marker_reduction),
-        "baseline_accuracy": baseline_correct_count / len(results),
-        "intervened_accuracy": intervened_correct_count / len(results),
-        "maintained_accuracy": maintained_count / len(results),
-        "verdict": verdict,
-    }
 
 
 def log_result(stage, config, summary):
@@ -341,8 +289,8 @@ def assess_config(model, tokenizer, problems, config):
         baseline_answer = extract_answer(baseline_text)
         intervened_answer = extract_answer(intervened_text)
 
-        baseline_markers = count_reasoning_markers(baseline_text)
-        intervened_markers = count_reasoning_markers(intervened_text)
+        baseline_markers = count_markers_presence(baseline_text)
+        intervened_markers = count_markers_presence(intervened_text)
 
         baseline_correct = baseline_answer == problem["answer"]
         intervened_correct = intervened_answer == problem["answer"]

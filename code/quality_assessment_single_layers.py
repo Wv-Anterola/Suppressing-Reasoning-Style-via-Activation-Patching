@@ -7,12 +7,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
 import json
-import re
 import time
 
 import torch as t
 from problem_sets import MAIN_PROBLEMS
 from shared import load_model, tokenize_prompt
+from metrics import (
+    extract_answer,
+    count_reasoning_markers,
+    summarize_results,
+    normalize_number,
+    ANSWER_PATTERNS_BASE,
+)
 
 MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
 DEVICE = "cuda" if t.cuda.is_available() else "cpu"
@@ -33,17 +39,6 @@ REASONING_TEMPLATE = (
 )
 TEST_PROBLEMS = MAIN_PROBLEMS
 
-REASONING_CONNECTORS = [
-    "first",
-    "second",
-    "third",
-    "then",
-    "next",
-    "therefore",
-    "thus",
-    "because",
-    "since",
-]
 MARKER_METHOD = "enumerated_steps+step_word+connectors_v1"
 
 HOOK_POINTS = {
@@ -109,50 +104,6 @@ def decode_response(tokenizer, output_ids, prompt_len):
     return text, int(gen_ids.numel())
 
 
-def normalize_number(text):
-    if text is None:
-        return None
-    value = text.strip().rstrip(".,;:")
-    if re.fullmatch(r"-?\d+", value):
-        return str(int(value))
-    if re.fullmatch(r"-?\d+\.\d+", value):
-        try:
-            as_float = float(value)
-        except ValueError:
-            return value
-        if abs(as_float - int(as_float)) < 1e-9:
-            return str(int(as_float))
-    return value
-
-
-def extract_answer(text):
-    patterns = [
-        r"final answer[:\s]+(-?\d+\.?\d*)",
-        r"answer is[:\s]+(-?\d+\.?\d*)",
-        r"answer[:\s]+(-?\d+\.?\d*)",
-    ]
-    lowered = text.lower()
-    for pattern in patterns:
-        matches = re.findall(pattern, lowered)
-        if matches:
-            return normalize_number(matches[-1])
-    numbers = re.findall(r"\b-?\d+\.?\d*\b", text)
-    if numbers:
-        return normalize_number(numbers[-1])
-    return None
-
-
-def count_reasoning_markers(text):
-    text_lower = text.lower()
-    count = 0
-    count += len(re.findall(r"^\s*\d+[.)]", text, flags=re.MULTILINE))
-    step_by_step = re.findall(r"step[- ]by[- ]step", text_lower)
-    text_no_sbs = re.sub(r"step[- ]by[- ]step", " ", text_lower)
-    count += len(step_by_step)
-    count += len(re.findall(r"\bstep\b", text_no_sbs))
-    connector_re = r"\b(" + "|".join(REASONING_CONNECTORS) + r")\b"
-    count += len(re.findall(connector_re, text_lower))
-    return count
 
 
 def get_layer_outputs(model, tokens, layers, hook_point):
@@ -203,29 +154,6 @@ def generate_with_intervention(model, prompt_ids, source_by_layer, layers, hook_
     )
 
 
-def summarize_results(results):
-    avg_token_reduction = sum(r["changes"]["token_reduction"] for r in results) / len(results)
-    avg_marker_reduction = sum(r["changes"]["marker_reduction"] for r in results) / len(results)
-    baseline_correct_count = sum(1 for r in results if r["baseline"]["correct"])
-    intervened_correct_count = sum(1 for r in results if r["intervened"]["correct"])
-    maintained_count = sum(1 for r in results if r["changes"]["maintained_correctness"])
-
-    if avg_token_reduction > 20 and avg_marker_reduction > 2 and maintained_count >= len(results) * 0.7:
-        verdict = "EFFECTIVE"
-    elif avg_token_reduction > 10 and maintained_count >= len(results) * 0.5:
-        verdict = "MODERATE"
-    else:
-        verdict = "WEAK"
-
-    return {
-        "avg_token_reduction": float(avg_token_reduction),
-        "avg_marker_reduction": float(avg_marker_reduction),
-        "baseline_accuracy": baseline_correct_count / len(results),
-        "intervened_accuracy": intervened_correct_count / len(results),
-        "maintained_accuracy": maintained_count / len(results),
-        "verdict": verdict,
-        "marker_method": MARKER_METHOD,
-    }
 
 
 def log_result(config, summary):
@@ -307,8 +235,8 @@ def assess_config(model, tokenizer, config):
             reasoning_ids.shape[1],
         )
 
-        baseline_answer = extract_answer(baseline_text)
-        intervened_answer = extract_answer(intervened_text)
+        baseline_answer = extract_answer(baseline_text, ANSWER_PATTERNS_BASE, normalize_number, fallback=r"\b-?\d+\.?\d*\b")
+        intervened_answer = extract_answer(intervened_text, ANSWER_PATTERNS_BASE, normalize_number, fallback=r"\b-?\d+\.?\d*\b")
 
         baseline_markers = count_reasoning_markers(baseline_text)
         intervened_markers = count_reasoning_markers(intervened_text)
@@ -352,7 +280,7 @@ def assess_config(model, tokenizer, config):
             }
         )
 
-    summary = summarize_results(results)
+    summary = summarize_results(results, marker_method=MARKER_METHOD)
     print("\nSUMMARY:", config.name)
     print("=" * 16)
     print(f"Token reduction: {summary['avg_token_reduction']:.1f}")

@@ -6,11 +6,11 @@ Compare intervention strategies and log results.
 from pathlib import Path
 from typing import Dict, List, Tuple
 import json
-import re
 
 import torch as t
 from problem_sets import SMALL_PROBLEMS
 from shared import load_model, manual_generate, tokenize_prompt
+from metrics import extract_answer, count_markers_presence
 
 MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
 DEVICE = "cuda" if t.cuda.is_available() else "cpu"
@@ -25,21 +25,7 @@ REASONING_TEMPLATE = (
 )
 TEST_PROBLEMS = SMALL_PROBLEMS
 
-REASONING_MARKERS = [
-    "step",
-    "first",
-    "then",
-    "next",
-    "therefore",
-    "so",
-    "thus",
-    "because",
-    "since",
-    "let",
-    "consider",
-    "we",
-    "calculate",
-]
+
 
 
 def load_json(path: Path):
@@ -92,16 +78,7 @@ def decode_response(tokenizer, output_ids, prompt_len):
     return text, int(gen_ids.numel())
 
 
-def extract_answer(text):
-    numbers = re.findall(r"\b\d+\.?\d*\b", text)
-    if numbers:
-        return numbers[-1]
-    return None
 
-
-def count_reasoning_markers(text):
-    text_lower = text.lower()
-    return sum(1 for marker in REASONING_MARKERS if marker in text_lower)
 
 
 def get_head_outputs(model, tokens, layers):
@@ -250,8 +227,8 @@ def assess_strategy(model, tokenizer, problems, heads, label):
         baseline_answer = extract_answer(baseline_text)
         intervened_answer = extract_answer(intervened_text)
 
-        baseline_markers = count_reasoning_markers(baseline_text)
-        intervened_markers = count_reasoning_markers(intervened_text)
+        baseline_markers = count_markers_presence(baseline_text)
+        intervened_markers = count_markers_presence(intervened_text)
 
         baseline_correct = baseline_answer == problem["answer"]
         intervened_correct = intervened_answer == problem["answer"]
