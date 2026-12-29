@@ -1,76 +1,65 @@
-# Suppressing Reasoning Style via Activation Patching
+# Making a language model skip the step-by-step
 
-## Overview
+Ask `Qwen2.5-1.5B-Instruct` a small arithmetic question and tell it to think step by step, and it writes a long answer. This project copies part of the model's internal state from the plain question into the step-by-step version, a method called activation patching. The replies get much shorter and the answers stay right.
 
-This repository contains code, results, and figures for a study of reasoning-style suppression in Qwen/Qwen2.5-1.5B-Instruct using activation patching. The core test patches direct-answer activations into step-by-step prompts to reduce verbose reasoning while preserving correctness. 
+A later check shows that most of this has a simple cause: the copy overwrites the instruction to think step by step. The model is not being switched out of a reasoning mode. It mostly no longer sees the request.
 
-## Key Findings (from included results)
+![Reply length and reasoning words before and after patching](results/activation_patching/figures/quality_comparison.png)
 
-- Main effect: Patching layers 6, 2, and 3 reduces output length by 78.68 tokens and reasoning markers by 3.12 on average; accuracy improves from 23/25 to 25/25. Paired tests: t=10.22, p<1e-10, d=2.04.
-- Layer sweep: Strongest suppression occurs in early layers 0-6, with weak effects by layer 14.
-- Redundancy: Single-layer patches at 6, 2, or 3 are individually effective; combining layers yields only a marginal gain.
-- v7 vs v8 prompts: Activation similarity at layers 6, 2, and 3 is 0.998. The v8 success reflects improved measurement (explicit "Final answer: X" format and longer token budget), not different mechanisms.
-- Logit lens probe: At the final layer, answer rank improves from 74,970 to 132 and log-prob improves by 11.5, indicating a more linearly accessible answer under intervention.
-- Head-level negative: Best single head (L3H4) reduces tokens by 3.9 versus 77.1 for the full layer, suggesting distributed computation.
-- Hard set: A 12-item harder set shows token reduction 50.3 and marker reduction 1.1 with 12/12 accuracy.
+## What came out
 
-## Structure
+| 25 arithmetic questions | Step by step | Patched at layers 2, 3 and 6 |
+|---|---|---|
+| Average reply length in tokens | 173.6 | 94.9 |
+| Different reasoning words used, of 13 | 5.6 | 2.4 |
+| Right answers | 23 | 25 |
 
-- `code/`
-  - Experiment scripts (layer sweeps, head tests, quality assessments, attention and logit-lens probes)
-- `results/activation_patching/`
-  - JSON outputs, logs, and figures from the runs
-  - Figures live in `results/activation_patching/figures/`
+Two more right answers out of 25 is too few to say that patching helps accuracy.
 
-## Key Scripts
+- **One layer is enough.** Patching layer 2, 3 or 6 alone cuts 77, 77 and 70 tokens. All three together cut 80 in the same run.
+- **Early layers matter most.** On five prompts, patching any tested layer from 0 to 10 cut 69 to 92 tokens. Layer 14 cut 32, and layers 18 and later cut 8 to 12.
+- **No single attention head does it.** The best head tested, head 4 in layer 3, cut 4 tokens.
+- **Harder questions shrink less.** On 12 harder questions the replies went from 193 to 142 tokens, with all 12 right both ways.
 
-- `code/setup_validation.py` - model setup and baseline vs reasoning validation
-- `code/layer_sweep.py` - layer sweep for causal suppression
-- `code/head_analysis.py` - head-level analysis
-- `code/quality_assessment_v8.py` - main v8 intervention run
-- `code/quality_assessment_single_layers.py` - single-layer ablations
-- `code/quality_assessment_hardset.py` - harder problem set test
-- `code/prompt_activation_compare.py` - v7 vs v8 prompt-end activation comparison
-- `code/attention_category_analysis.py` - prompt-end attention category probe
-- `code/generation_phase_analysis.py` - generation-phase probe (baseline vs intervened)
-- `code/make_figures.py` - figure generation from results
-- `code/shared.py` - shared model and tokenization helpers
-- `code/problem_sets.py` - centralized problem lists
+## The check that explains it
 
-## Results
+The first runs never compared patching with simply deleting the instruction. A second run did, on 500 questions with the same model:
 
-Primary outputs are in `results/activation_patching/`.
+| 500 questions | Average tokens | Right |
+|---|---|---|
+| Step-by-step prompt | 193 | 94% |
+| Instruction deleted, nothing patched | 152 | 92% |
+| Patched from the plain question, one layer | 138 to 149 | 91% to 93% |
+| Patched from a different question | 163 to 193 | 42% to 45% |
 
-- `quality_assessment.json` - selected run (v8)
-- `quality_assessment_v8.json` - main v8 run (25 problems)
-- `quality_assessment_v8_single_layers.json` - single-layer ablations
-- `quality_assessment_v8_heads.json` - head-level test
-- `quality_assessment_v8_hardset.json` - hard set evaluation
-- `prompt_activation_comparison_v7_v8.json` - v7 vs v8 prompt-end comparison
-- `logit_lens_summary.json` - logit lens probe summary
-- `attention_category_analysis_v8.json` - prompt-end attention categories
-- `generation_phase_probe.json` - generation-phase probe outputs
-- `figures/` - plots used in the writeup
+Deleting the instruction gives most of the shortening. Patching adds a little more. Patching from a different question makes the model answer that other question up to 27% of the time, so the copy carries the question itself and not just a style.
 
-## Environment
+## What this does not show
 
-- Model: `Qwen/Qwen2.5-1.5B-Instruct`
-- Library: `TransformerLens`
-- Hardware: RTX 4070 8GB (float16)
-- Decoding: greedy, max_new_tokens=320
+- It is one small model on short arithmetic questions.
+- The layers and the prompt wording were picked by trying many settings on the same 25 questions. The 500-question run is the fairer estimate.
+- An answer counts as right when the number read from the reply matches. Nobody graded the reasoning.
+- Reasoning words are counted from a fixed list, so they measure wording and not thought.
 
-## Reproduction Notes
-
-This code assumes a local GPU and `transformer_lens` installed. Scripts write to `results/activation_patching/` relative to the repository root. Run scripts from the repository root to keep outputs in the expected location.
-
-## Requirements
-
-Install dependencies with:
+## Run it
 
 ```bash
 pip install -r requirements.txt
+python code/quality_assessment_v8.py
 ```
 
-## License
+This downloads the model and needs a graphics card to finish in reasonable time. The tests need neither, only `pytest`, `numpy` and `scipy`:
 
-No license specified. Treat as research code intended for reference.
+```bash
+python -m pytest -q
+```
+
+They recompute every saved answer, word count and summary from the saved replies, and check the numbers on this page.
+
+## Where things are
+
+- `code/quality_assessment_v8.py` is the main run. Files ending in `v7`, `strategies`, `hook_result`, `prompt_tuned`, `baseline` and the two `quality_search` files are the earlier tries that led to it.
+- `code/layer_sweep.py`, `quality_assessment_single_layers.py`, `quality_assessment_heads.py` and `quality_assessment_hardset.py` make the results in the list above.
+- `code/prompt_activation_compare.py`, `attention_category_analysis.py`, `generation_phase_analysis.py` and `logit_lens_probe.py` look inside the model.
+- `code/shared.py` and `metrics.py` hold the code the scripts have in common.
+- `results/activation_patching/` has the saved replies and figures. `results/controls.csv` has the 500-question run; its code is not in this repository yet.
