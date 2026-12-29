@@ -11,7 +11,7 @@ import time
 
 import torch as t
 from problem_sets import MAIN_PROBLEMS
-from shared import load_model, tokenize_prompt
+from shared import decode_response, generate_tokens, load_model, patch_layer_hook, tokenize_prompt
 from metrics import (
     extract_answer,
     count_reasoning_markers,
@@ -48,7 +48,6 @@ HOOK_POINTS = {
 DECODING = {"name": "greedy", "do_sample": False, "temperature": 1.0, "top_p": 1.0}
 MAX_NEW_TOKENS = 320
 
-
 @dataclass
 class Config:
     name: str
@@ -58,7 +57,6 @@ class Config:
     patch_mode: str
     max_patch_steps: Optional[int]
 
-
 def build_configs() -> List[Config]:
     return [
         Config("layers_6_2_3", "resid_post", [6, 2, 3], 1.0, "prompt_all", None),
@@ -66,44 +64,6 @@ def build_configs() -> List[Config]:
         Config("layer_2", "resid_post", [2], 1.0, "prompt_all", None),
         Config("layer_3", "resid_post", [3], 1.0, "prompt_all", None),
     ]
-def generate_tokens(model, input_ids, max_new_tokens, do_sample, temperature, top_p, eos_token_id, fwd_hooks=None):
-    try:
-        output = model.generate(
-            input_ids,
-            max_new_tokens=max_new_tokens,
-            do_sample=do_sample,
-            temperature=temperature,
-            top_p=top_p,
-            return_type="tokens",
-            fwd_hooks=fwd_hooks,
-        )
-        if isinstance(output, list):
-            output = output[0]
-        if isinstance(output, str):
-            raise TypeError("generate returned string")
-        return output
-    except TypeError:
-        # Fallback to run_with_hooks-based generation if needed
-        tokens = input_ids.clone()
-        finished = t.zeros(tokens.shape[0], dtype=t.bool, device=tokens.device)
-        for _ in range(max_new_tokens):
-            logits = model.run_with_hooks(tokens, fwd_hooks=fwd_hooks) if fwd_hooks else model(tokens)
-            next_logits = logits[:, -1, :] / max(temperature, 1e-6)
-            next_token = t.argmax(next_logits, dim=-1, keepdim=True)
-            tokens = t.cat([tokens, next_token], dim=1)
-            if eos_token_id is not None:
-                finished |= next_token.squeeze(-1).eq(eos_token_id)
-                if t.all(finished):
-                    break
-        return tokens
-
-
-def decode_response(tokenizer, output_ids, prompt_len):
-    gen_ids = output_ids[0, prompt_len:]
-    text = tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
-    return text, int(gen_ids.numel())
-
-
 
 
 def get_layer_outputs(model, tokens, layers, hook_point):
@@ -114,26 +74,6 @@ def get_layer_outputs(model, tokens, layers, hook_point):
         hook_name = HOOK_POINTS[hook_point].format(layer=layer)
         outputs[layer] = cache[hook_name].clone()
     return outputs
-
-
-def patch_layer_hook(layer, source_by_layer, alpha, patch_start, patch_end):
-    def hook_fn(activations, hook):
-        seq_len = min(activations.shape[1], source_by_layer[layer].shape[1])
-        end = min(seq_len, patch_end)
-        start = min(patch_start, end)
-        if start >= end:
-            return activations
-        if alpha >= 1.0:
-            activations[:, start:end, :] = source_by_layer[layer][:, start:end, :]
-        else:
-            activations[:, start:end, :] = (
-                (1.0 - alpha) * activations[:, start:end, :]
-                + alpha * source_by_layer[layer][:, start:end, :]
-            )
-        return activations
-
-    return hook_fn
-
 
 def generate_with_intervention(model, prompt_ids, source_by_layer, layers, hook_point, alpha, eos_token_id):
     hooks = []
@@ -152,9 +92,6 @@ def generate_with_intervention(model, prompt_ids, source_by_layer, layers, hook_
         eos_token_id=eos_token_id,
         fwd_hooks=hooks,
     )
-
-
-
 
 def log_result(config, summary):
     entry = {
@@ -181,7 +118,6 @@ def log_result(config, summary):
             f"marker_red={summary['avg_marker_reduction']:.1f} | "
             f"maintained={summary['maintained_accuracy']:.2f}\n"
         )
-
 
 def assess_config(model, tokenizer, config):
     print("\n" + "=" * 70)
@@ -304,7 +240,6 @@ def assess_config(model, tokenizer, config):
         "detailed_results": results,
     }
 
-
 def main():
     print("\n" + "=" * 70)
     print("V8 SINGLE-LAYER QUALITY TESTS")
@@ -321,7 +256,6 @@ def main():
 
     OUTPUT_JSON.write_text(json.dumps({"strategies": all_results}, indent=2), encoding="utf-8")
     print(f"Saved: {OUTPUT_JSON}")
-
 
 if __name__ == "__main__":
     t.set_grad_enabled(False)

@@ -5,13 +5,13 @@ Targeted patching search with prompt spans.
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 import json
 import time
 
 import torch as t
 from problem_sets import MAIN_PROBLEMS
-from shared import load_model, manual_generate, tokenize_prompt
+from shared import compute_patch_span, decode_response, generate_tokens, load_model, patch_layer_hook, tokenize_prompt
 from metrics import extract_answer, count_markers_presence, summarize_results, ANSWER_PATTERNS_BASE
 
 MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
@@ -39,7 +39,6 @@ HOOK_POINTS = {
 DECODING = {"name": "greedy", "do_sample": False, "temperature": 1.0, "top_p": 1.0}
 MAX_NEW_TOKENS = 200
 
-
 @dataclass
 class Config:
     name: str
@@ -48,7 +47,6 @@ class Config:
     alpha: float
     patch_mode: str
     max_patch_steps: Optional[int]
-
 
 def build_configs() -> List[Config]:
     configs = [
@@ -60,74 +58,6 @@ def build_configs() -> List[Config]:
         Config("prompt_tail_20_steps_5", "resid_post", [6, 2, 3], 1.0, "prompt_tail_20", 5),
     ]
     return configs
-def generate_tokens(
-    model,
-    input_ids,
-    max_new_tokens,
-    do_sample,
-    temperature,
-    top_p,
-    eos_token_id,
-    fwd_hooks=None,
-    max_patch_steps=None,
-):
-    if fwd_hooks:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            fwd_hooks,
-            max_patch_steps,
-        )
-    try:
-        output = model.generate(
-            input_ids,
-            max_new_tokens=max_new_tokens,
-            do_sample=do_sample,
-            temperature=temperature,
-            top_p=top_p,
-            return_type="tokens",
-        )
-        if isinstance(output, list):
-            output = output[0]
-        if isinstance(output, str):
-            raise TypeError("generate returned string")
-        return output
-    except TypeError:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            [],
-            None,
-        )
-
-
-def decode_response(tokenizer, output_ids, prompt_len):
-    gen_ids = output_ids[0, prompt_len:]
-    text = tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
-    return text, int(gen_ids.numel())
-
-
-def compute_patch_span(prompt_len, patch_mode) -> Tuple[int, int]:
-    if patch_mode == "prompt_all":
-        return 0, prompt_len
-    if patch_mode.startswith("prompt_tail_"):
-        tail = int(patch_mode.split("_")[-1])
-        return max(0, prompt_len - tail), prompt_len
-    if patch_mode.startswith("prompt_head_"):
-        head = int(patch_mode.split("_")[-1])
-        return 0, min(prompt_len, head)
-    return 0, prompt_len
-
 
 def get_layer_outputs(model, tokens, layers, hook_point):
     with t.no_grad():
@@ -137,26 +67,6 @@ def get_layer_outputs(model, tokens, layers, hook_point):
         hook_name = HOOK_POINTS[hook_point].format(layer=layer)
         outputs[layer] = cache[hook_name].clone()
     return outputs
-
-
-def patch_layer_hook(layer, source_by_layer, alpha, patch_start, patch_end):
-    def hook_fn(activations, hook):
-        seq_len = min(activations.shape[1], source_by_layer[layer].shape[1])
-        end = min(seq_len, patch_end)
-        start = min(patch_start, end)
-        if start >= end:
-            return activations
-        if alpha >= 1.0:
-            activations[:, start:end, :] = source_by_layer[layer][:, start:end, :]
-        else:
-            activations[:, start:end, :] = (
-                (1.0 - alpha) * activations[:, start:end, :]
-                + alpha * source_by_layer[layer][:, start:end, :]
-            )
-        return activations
-
-    return hook_fn
-
 
 def generate_with_intervention(
     model,
@@ -187,7 +97,6 @@ def generate_with_intervention(
         max_patch_steps=max_patch_steps,
     )
 
-
 def log_result(config, summary):
     entry = {
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -213,7 +122,6 @@ def log_result(config, summary):
             f"marker_red={summary['avg_marker_reduction']:.1f} | "
             f"maintained={summary['maintained_accuracy']:.2f}\n"
         )
-
 
 def assess_config(model, tokenizer, config):
     print("\n" + "=" * 70)
@@ -339,7 +247,6 @@ def assess_config(model, tokenizer, config):
         "detailed_results": results,
     }
 
-
 def main():
     print("\n" + "=" * 70)
     print("Quality targeted search v5")
@@ -364,7 +271,6 @@ def main():
     with open(OUTPUT_JSON, "w", encoding="utf-8") as f:
         json.dump({"strategies": all_results}, f, indent=2)
     print(f"\nNo strong results found. Saved: {OUTPUT_JSON}")
-
 
 if __name__ == "__main__":
     t.set_grad_enabled(False)

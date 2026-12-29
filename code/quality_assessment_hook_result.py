@@ -9,7 +9,7 @@ import json
 
 import torch as t
 from problem_sets import SMALL_PROBLEMS
-from shared import load_model, manual_generate, tokenize_prompt
+from shared import decode_response, generate_tokens, load_model, tokenize_prompt
 from metrics import extract_answer, count_markers_presence
 
 MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
@@ -32,59 +32,11 @@ STRATEGIES = {
     "multiple_layers": [(3, 0), (6, 0), (2, 0)],
 }
 
-
 def load_json(path: Path):
     if not path.exists():
         raise FileNotFoundError(f"Missing required file: {path}")
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
-def generate_tokens(
-    model, input_ids, max_new_tokens, do_sample, temperature, top_p, eos_token_id, fwd_hooks=None
-):
-    if fwd_hooks:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            fwd_hooks,
-        )
-    try:
-        output = model.generate(
-            input_ids,
-            max_new_tokens=max_new_tokens,
-            do_sample=do_sample,
-            temperature=temperature,
-            top_p=top_p,
-            return_type="tokens",
-        )
-        if isinstance(output, list):
-            output = output[0]
-        if isinstance(output, str):
-            raise TypeError("generate returned string")
-        return output
-    except TypeError:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            [],
-        )
-
-
-def decode_response(tokenizer, output_ids, prompt_len):
-    gen_ids = output_ids[0, prompt_len:]
-    text = tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
-    return text, int(gen_ids.numel())
-
-
 
 
 
@@ -97,7 +49,6 @@ def get_layer_outputs(model, tokens, layers):
         outputs[layer] = cache[hook_name].clone()
     return outputs
 
-
 def patch_layer_hook(layer, source_attn_by_layer):
     def hook_fn(attn_output, hook):
         seq_len = min(attn_output.shape[1], source_attn_by_layer[layer].shape[1])
@@ -105,7 +56,6 @@ def patch_layer_hook(layer, source_attn_by_layer):
         return attn_output
 
     return hook_fn
-
 
 def generate_with_intervention(model, prompt_ids, source_attn_by_layer, heads_to_patch, eos_token_id):
     layers_to_patch = sorted(set(layer for layer, _ in heads_to_patch))
@@ -126,7 +76,6 @@ def generate_with_intervention(model, prompt_ids, source_attn_by_layer, heads_to
         fwd_hooks=hooks,
     )
 
-
 def compute_layer_rankings(exp2_results):
     layer_avg = {}
     for result in exp2_results:
@@ -136,7 +85,6 @@ def compute_layer_rankings(exp2_results):
     averaged = {layer: sum(changes) / len(changes) for layer, changes in layer_avg.items()}
     return sorted(averaged.items(), key=lambda x: x[1])
 
-
 def select_strategies(exp2_results):
     strategies = dict(STRATEGIES)
     layer_rankings = compute_layer_rankings(exp2_results)
@@ -145,7 +93,6 @@ def select_strategies(exp2_results):
     top_layers = [layer for layer, _ in layer_rankings[:3]]
     strategies["diverse_layers"] = [(layer, 0) for layer in top_layers]
     return strategies
-
 
 def assess_strategy(model, tokenizer, problems, heads, label):
     print("\n" + "=" * 70)
@@ -279,7 +226,6 @@ def assess_strategy(model, tokenizer, problems, heads, label):
         "detailed_results": results,
     }
 
-
 def main():
     print("\n" + "=" * 70)
     print("Quality measurement V3 (HOOK_RESULT)")
@@ -335,7 +281,6 @@ def main():
     print("\nBEST STRATEGY:", best["strategy"])
     print("Verdict:", best["summary"]["verdict"])
     print(f"\nSaved: {output_file}")
-
 
 if __name__ == "__main__":
     t.set_grad_enabled(False)

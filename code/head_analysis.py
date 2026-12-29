@@ -8,7 +8,7 @@ import json
 
 import numpy as np
 import torch as t
-from shared import load_model, manual_generate, tokenize_prompt
+from shared import count_generated_tokens, generate_tokens, load_model, tokenize_prompt
 
 MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
 DEVICE = "cuda" if t.cuda.is_available() else "cpu"
@@ -28,54 +28,11 @@ REASONING_TEMPLATE = (
     "Let me think through this step by step:"
 )
 
-
 def load_json(path):
     if not path.exists():
         raise FileNotFoundError(f"Missing required file: {path}")
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
-def generate_tokens(model, input_ids, max_new_tokens, do_sample, temperature, top_p, eos_token_id, fwd_hooks=None):
-    if fwd_hooks:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            fwd_hooks,
-        )
-    try:
-        output = model.generate(
-            input_ids,
-            max_new_tokens=max_new_tokens,
-            do_sample=do_sample,
-            temperature=temperature,
-            top_p=top_p,
-            return_type="tokens",
-        )
-        if isinstance(output, list):
-            output = output[0]
-        if isinstance(output, str):
-            raise TypeError("generate returned string")
-        return output
-    except TypeError:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            [],
-        )
-
-
-def count_generated_tokens(output_ids, prompt_len):
-    return int(output_ids.shape[1] - prompt_len)
-
 
 def identify_critical_layers(exp2_results, top_n=3):
     all_layers = set()
@@ -99,13 +56,11 @@ def identify_critical_layers(exp2_results, top_n=3):
 
     return critical
 
-
 def get_head_outputs(model, tokens, layer):
     with t.no_grad():
         _, cache = model.run_with_cache(tokens)
     hook_name = f"blocks.{layer}.attn.hook_z"
     return cache[hook_name].clone()
-
 
 def patch_single_head_hook(layer_key, head_idx, source_attn_output):
     def hook_fn(attn_output, hook):
@@ -114,7 +69,6 @@ def patch_single_head_hook(layer_key, head_idx, source_attn_output):
         return attn_output
 
     return hook_fn
-
 
 def generate_with_head_patching(model, input_ids, source_attn, layer, head, max_tokens, eos_token_id):
     hook_name = f"blocks.{layer}.attn.hook_z"
@@ -130,7 +84,6 @@ def generate_with_head_patching(model, input_ids, source_attn, layer, head, max_
         eos_token_id=eos_token_id,
         fwd_hooks=[(hook_name, hook_fn)],
     )
-
 
 def analyze_critical_heads(model, tokenizer, critical_layers, prompts):
     print("\n" + "=" * 70)
@@ -205,7 +158,6 @@ def analyze_critical_heads(model, tokenizer, critical_layers, prompts):
     print(f"\nResults saved to {output_file}")
     return all_results
 
-
 def identify_critical_heads(results, top_n=5):
     print("\n" + "=" * 70)
     print("CRITICAL HEADS IDENTIFICATION")
@@ -247,7 +199,6 @@ def identify_critical_heads(results, top_n=5):
     print(f"\nSaved to {output_file}")
     return critical_heads
 
-
 def main():
     print("\n" + "=" * 70)
     print("Head-level analysis")
@@ -263,7 +214,6 @@ def main():
     print("\n" + "=" * 70)
     print("Next: run quality_assessment_baseline.py")
     print("=" * 70)
-
 
 if __name__ == "__main__":
     t.set_grad_enabled(False)

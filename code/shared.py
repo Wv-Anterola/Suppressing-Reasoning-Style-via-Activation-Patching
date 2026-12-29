@@ -114,14 +114,100 @@ def generate_tokens(
     fwd_hooks=None,
     max_patch_steps: Optional[int] = None,
 ) -> t.Tensor:
-    return manual_generate(
-        model,
-        input_ids,
-        max_new_tokens,
-        do_sample,
-        temperature,
-        top_p,
-        eos_token_id,
-        fwd_hooks,
-        max_patch_steps,
-    )
+    if fwd_hooks:
+        return manual_generate(
+            model,
+            input_ids,
+            max_new_tokens,
+            do_sample,
+            temperature,
+            top_p,
+            eos_token_id,
+            fwd_hooks,
+            max_patch_steps,
+        )
+    try:
+        output = model.generate(
+            input_ids,
+            max_new_tokens=max_new_tokens,
+            do_sample=do_sample,
+            temperature=temperature,
+            top_p=top_p,
+            return_type="tokens",
+        )
+        if isinstance(output, list):
+            output = output[0]
+        if isinstance(output, str):
+            raise TypeError("generate returned string")
+        return output
+    except TypeError:
+        return manual_generate(
+            model,
+            input_ids,
+            max_new_tokens,
+            do_sample,
+            temperature,
+            top_p,
+            eos_token_id,
+            [],
+        )
+
+
+def decode_response(tokenizer, output_ids, prompt_len):
+    gen_ids = output_ids[0, prompt_len:]
+    text = tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
+    return text, int(gen_ids.numel())
+
+
+def count_generated_tokens(output_ids, prompt_len):
+    return int(output_ids.shape[1] - prompt_len)
+
+
+def compute_patch_span(prompt_len, patch_mode):
+    if patch_mode == "prompt_all":
+        return 0, prompt_len
+    if patch_mode.startswith("prompt_tail_"):
+        tail = int(patch_mode.split("_")[-1])
+        return max(0, prompt_len - tail), prompt_len
+    if patch_mode.startswith("prompt_head_"):
+        head = int(patch_mode.split("_")[-1])
+        return 0, min(prompt_len, head)
+    return 0, prompt_len
+
+
+def patch_layer_hook(layer, source_by_layer, alpha, patch_start, patch_end):
+    def hook_fn(activations, hook):
+        seq_len = min(activations.shape[1], source_by_layer[layer].shape[1])
+        end = min(seq_len, patch_end)
+        start = min(patch_start, end)
+        if start >= end:
+            return activations
+        if alpha >= 1.0:
+            activations[:, start:end, :] = source_by_layer[layer][:, start:end, :]
+        else:
+            activations[:, start:end, :] = (
+                (1.0 - alpha) * activations[:, start:end, :]
+                + alpha * source_by_layer[layer][:, start:end, :]
+            )
+        return activations
+
+    return hook_fn
+
+
+def get_head_outputs(model, tokens, layers):
+    with t.no_grad():
+        _, cache = model.run_with_cache(tokens)
+    outputs = {}
+    for layer in layers:
+        hook_name = f"blocks.{layer}.attn.hook_z"
+        outputs[layer] = cache[hook_name].clone()
+    return outputs
+
+
+def patch_head_hook(layer, head, source_attn):
+    def hook_fn(attn_output, hook):
+        seq_len = min(attn_output.shape[1], source_attn[layer].shape[1])
+        attn_output[:, :seq_len, head, :] = source_attn[layer][:, :seq_len, head, :]
+        return attn_output
+
+    return hook_fn

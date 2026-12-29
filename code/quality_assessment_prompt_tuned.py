@@ -9,7 +9,7 @@ import time
 
 import torch as t
 from problem_sets import SMALL_PROBLEMS
-from shared import load_model, manual_generate, tokenize_prompt
+from shared import decode_response, generate_tokens, load_model, tokenize_prompt
 from metrics import (
     extract_answer,
     count_markers_presence,
@@ -40,59 +40,6 @@ LAYERS = [6, 2, 3]
 ALPHA = 1.0
 MAX_NEW_TOKENS = 256
 DECODING = {"do_sample": False, "temperature": 1.0, "top_p": 1.0}
-def generate_tokens(
-    model,
-    input_ids,
-    max_new_tokens,
-    do_sample,
-    temperature,
-    top_p,
-    eos_token_id,
-    fwd_hooks=None,
-):
-    if fwd_hooks:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            fwd_hooks,
-        )
-    try:
-        output = model.generate(
-            input_ids,
-            max_new_tokens=max_new_tokens,
-            do_sample=do_sample,
-            temperature=temperature,
-            top_p=top_p,
-            return_type="tokens",
-        )
-        if isinstance(output, list):
-            output = output[0]
-        if isinstance(output, str):
-            raise TypeError("generate returned string")
-        return output
-    except TypeError:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            [],
-        )
-
-
-def decode_response(tokenizer, output_ids, prompt_len):
-    gen_ids = output_ids[0, prompt_len:]
-    text = tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
-    return text, int(gen_ids.numel())
-
 
 def get_layer_outputs(model, tokens):
     with t.no_grad():
@@ -102,7 +49,6 @@ def get_layer_outputs(model, tokens):
         hook_name = HOOK_POINT.format(layer=layer)
         outputs[layer] = cache[hook_name].clone()
     return outputs
-
 
 def patch_layer_hook(layer, source_by_layer, alpha):
     def hook_fn(activations, hook):
@@ -117,7 +63,6 @@ def patch_layer_hook(layer, source_by_layer, alpha):
         return activations
 
     return hook_fn
-
 
 def generate_with_intervention(model, prompt_ids, source_by_layer, eos_token_id):
     hooks = []
@@ -137,7 +82,6 @@ def generate_with_intervention(model, prompt_ids, source_by_layer, eos_token_id)
         fwd_hooks=hooks,
     )
 
-
 def log_result(summary):
     entry = {
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -151,7 +95,6 @@ def log_result(summary):
     }
     with open(LOG_JSONL, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
-
 
 def main():
     print("\n" + "=" * 70)
@@ -258,7 +201,6 @@ def main():
     print(f"Intervened accuracy: {summary['intervened_accuracy']:.2f}")
     print(f"Maintained: {summary['maintained_accuracy']:.2f}")
     print(f"Verdict: {summary['verdict']}")
-
 
 if __name__ == "__main__":
     t.set_grad_enabled(False)

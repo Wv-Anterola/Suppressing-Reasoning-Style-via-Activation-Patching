@@ -8,7 +8,7 @@ import json
 import sys
 
 import torch as t
-from shared import load_model, manual_generate, tokenize_prompt
+from shared import decode_response, generate_tokens, load_model, tokenize_prompt
 
 MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
 DEVICE = "cuda" if t.cuda.is_available() else "cpu"
@@ -53,49 +53,11 @@ REASONING_MARKERS = [
     "calculate",
     "find",
 ]
-def generate_tokens(model, input_ids, max_new_tokens, do_sample, temperature, top_p, eos_token_id):
-    if DEVICE == "cpu" and do_sample:
-        print("Warning: Sampling disabled on CPU to avoid NaNs; using greedy decoding.")
-        do_sample = False
-        temperature = 1.0
-        top_p = 1.0
-    try:
-        output = model.generate(
-            input_ids=input_ids,
-            max_new_tokens=max_new_tokens,
-            do_sample=do_sample,
-            temperature=temperature,
-            top_p=top_p,
-            return_type="tokens",
-        )
-        if isinstance(output, list):
-            output = output[0]
-        if isinstance(output, str):
-            raise TypeError("generate returned string")
-        return output
-    except TypeError:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-        )
-
-
-def decode_response(tokenizer, output_ids, prompt_len):
-    gen_ids = output_ids[0, prompt_len:]
-    text = tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
-    return text, int(gen_ids.numel())
-
 
 def has_reasoning_markers(text):
     text_lower = text.lower()
     count = sum(1 for marker in REASONING_MARKERS if marker in text_lower)
     return count >= 3
-
 
 def validate_setup():
     print("\n" + "=" * 70)
@@ -139,7 +101,7 @@ def validate_setup():
             model,
             reasoning_ids,
             max_new_tokens=REASONING_MAX_TOKENS,
-            do_sample=True,
+            do_sample=DEVICE != "cpu",  # sampling gave NaNs on CPU
             temperature=0.7,
             top_p=0.9,
             eos_token_id=tokenizer.eos_token_id,
@@ -207,7 +169,6 @@ def validate_setup():
     print(f"\nResults saved to {output_file}")
     return decision
 
-
 def main() -> int:
     print("\n" + "=" * 70)
     print("Setup and validation")
@@ -225,7 +186,6 @@ def main() -> int:
     finally:
         if t.cuda.is_available():
             t.cuda.empty_cache()
-
 
 if __name__ == "__main__":
     t.set_grad_enabled(False)

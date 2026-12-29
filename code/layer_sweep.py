@@ -8,7 +8,7 @@ import json
 
 import numpy as np
 import torch as t
-from shared import load_model, manual_generate, tokenize_prompt
+from shared import count_generated_tokens, generate_tokens, load_model, tokenize_prompt
 
 MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
 DEVICE = "cuda" if t.cuda.is_available() else "cpu"
@@ -32,48 +32,6 @@ REASONING_TEMPLATE = (
     "Question: {prompt}\n\n"
     "Let me think through this step by step:"
 )
-def generate_tokens(model, input_ids, max_new_tokens, do_sample, temperature, top_p, eos_token_id, fwd_hooks=None):
-    if fwd_hooks:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            fwd_hooks,
-        )
-    try:
-        output = model.generate(
-            input_ids,
-            max_new_tokens=max_new_tokens,
-            do_sample=do_sample,
-            temperature=temperature,
-            top_p=top_p,
-            return_type="tokens",
-        )
-        if isinstance(output, list):
-            output = output[0]
-        if isinstance(output, str):
-            raise TypeError("generate returned string")
-        return output
-    except TypeError:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            [],
-        )
-
-
-def count_generated_tokens(output_ids, prompt_len):
-    return int(output_ids.shape[1] - prompt_len)
-
 
 def get_cache_activations(model, tokens, layers):
     with t.no_grad():
@@ -84,7 +42,6 @@ def get_cache_activations(model, tokens, layers):
         activations[str(layer)] = cache[hook_name].clone()
     return activations
 
-
 def patch_activations_hook(layer_key, source_activations):
     def hook_fn(activations, hook):
         seq_len = min(activations.shape[1], source_activations[layer_key].shape[1])
@@ -92,7 +49,6 @@ def patch_activations_hook(layer_key, source_activations):
         return activations
 
     return hook_fn
-
 
 def generate_with_patching(model, input_ids, source_activations, patch_layers, max_tokens, eos_token_id, do_sample=False, temperature=1.0, top_p=1.0):
     hooks = []
@@ -113,7 +69,6 @@ def generate_with_patching(model, input_ids, source_activations, patch_layers, m
         eos_token_id=eos_token_id,
         fwd_hooks=hooks,
     )
-
 
 def experiment_1_induce_reasoning(model, tokenizer, prompts):
     print("\n" + "=" * 70)
@@ -179,7 +134,6 @@ def experiment_1_induce_reasoning(model, tokenizer, prompts):
 
     print(f"\nExperiment 1 complete. Results: {output_file}")
     return results
-
 
 def experiment_2_suppress_reasoning(model, tokenizer, prompts):
     print("\n" + "=" * 70)
@@ -247,7 +201,6 @@ def experiment_2_suppress_reasoning(model, tokenizer, prompts):
     print(f"\nExperiment 2 complete. Results: {output_file}")
     return results
 
-
 def main():
     print("\n" + "=" * 70)
     print("Layer-level activation patching")
@@ -281,7 +234,6 @@ def main():
     print("\n" + "=" * 70)
     print("Next: run head_analysis.py")
     print("=" * 70)
-
 
 if __name__ == "__main__":
     t.set_grad_enabled(False)

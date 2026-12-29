@@ -10,7 +10,7 @@ import json
 
 import torch as t
 from problem_sets import MAIN_PROBLEMS
-from shared import load_model, tokenize_prompt
+from shared import decode_response, load_model, manual_generate, tokenize_prompt
 from metrics import (
     extract_answer,
     count_reasoning_markers,
@@ -44,31 +44,10 @@ MAX_NEW_TOKENS = 320
 # Top heads from critical_heads.json (Layer 3)
 HEADS_TO_TEST = [(3, 4), (3, 0), (3, 1), (3, 2), (3, 3)]
 
-
 @dataclass
 class HeadConfig:
     layer: int
     head: int
-def generate_tokens(model, input_ids, max_new_tokens, do_sample, temperature, top_p, eos_token_id, fwd_hooks=None):
-    tokens = input_ids.clone()
-    finished = t.zeros(tokens.shape[0], dtype=t.bool, device=tokens.device)
-    for _ in range(max_new_tokens):
-        logits = model.run_with_hooks(tokens, fwd_hooks=fwd_hooks) if fwd_hooks else model(tokens)
-        next_logits = logits[:, -1, :] / max(temperature, 1e-6)
-        next_token = t.argmax(next_logits, dim=-1, keepdim=True) if not do_sample else t.argmax(next_logits, dim=-1, keepdim=True)
-        tokens = t.cat([tokens, next_token], dim=1)
-        if eos_token_id is not None:
-            finished |= next_token.squeeze(-1).eq(eos_token_id)
-            if t.all(finished):
-                break
-    return tokens
-
-
-def decode_response(tokenizer, output_ids, prompt_len):
-    gen_ids = output_ids[0, prompt_len:]
-    text = tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
-    return text, int(gen_ids.numel())
-
 
 
 
@@ -77,15 +56,12 @@ def get_head_outputs(model, tokens, layer):
         _, cache = model.run_with_cache(tokens)
     return cache[f"blocks.{layer}.attn.hook_z"].clone()
 
-
 def patch_single_head_hook(layer, head, source_attn):
     def hook_fn(attn_output, hook):
         seq_len = min(attn_output.shape[1], source_attn.shape[1])
         attn_output[:, :seq_len, head, :] = source_attn[:, :seq_len, head, :]
         return attn_output
     return hook_fn
-
-
 
 
 def assess_head(model, tokenizer, head_cfg: HeadConfig):
@@ -108,7 +84,7 @@ def assess_head(model, tokenizer, head_cfg: HeadConfig):
         hook_name = f"blocks.{head_cfg.layer}.attn.hook_z"
         hook_fn = patch_single_head_hook(head_cfg.layer, head_cfg.head, source_heads)
 
-        baseline_output = generate_tokens(
+        baseline_output = manual_generate(
             model,
             reasoning_ids,
             max_new_tokens=MAX_NEW_TOKENS,
@@ -123,7 +99,7 @@ def assess_head(model, tokenizer, head_cfg: HeadConfig):
             reasoning_ids.shape[1],
         )
 
-        intervened_output = generate_tokens(
+        intervened_output = manual_generate(
             model,
             reasoning_ids,
             max_new_tokens=MAX_NEW_TOKENS,
@@ -199,7 +175,6 @@ def assess_head(model, tokenizer, head_cfg: HeadConfig):
         "detailed_results": results,
     }
 
-
 def main():
     print("\n" + "=" * 70)
     print("V8 HEAD-LEVEL PATCH TEST")
@@ -214,7 +189,6 @@ def main():
 
     OUTPUT_JSON.write_text(json.dumps({"strategies": all_results}, indent=2), encoding="utf-8")
     print(f"Saved: {OUTPUT_JSON}")
-
 
 if __name__ == "__main__":
     t.set_grad_enabled(False)

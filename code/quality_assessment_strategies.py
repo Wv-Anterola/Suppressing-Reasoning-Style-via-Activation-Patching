@@ -9,7 +9,7 @@ import json
 
 import torch as t
 from problem_sets import SMALL_PROBLEMS
-from shared import load_model, manual_generate, tokenize_prompt
+from shared import decode_response, generate_tokens, get_head_outputs, load_model, patch_head_hook, tokenize_prompt
 from metrics import extract_answer, count_markers_presence
 
 MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
@@ -25,79 +25,12 @@ REASONING_TEMPLATE = (
 )
 TEST_PROBLEMS = SMALL_PROBLEMS
 
-
-
-
 def load_json(path: Path):
     if not path.exists():
         raise FileNotFoundError(f"Missing required file: {path}")
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
-def generate_tokens(model, input_ids, max_new_tokens, do_sample, temperature, top_p, eos_token_id, fwd_hooks=None):
-    if fwd_hooks:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            fwd_hooks,
-        )
-    try:
-        output = model.generate(
-            input_ids,
-            max_new_tokens=max_new_tokens,
-            do_sample=do_sample,
-            temperature=temperature,
-            top_p=top_p,
-            return_type="tokens",
-        )
-        if isinstance(output, list):
-            output = output[0]
-        if isinstance(output, str):
-            raise TypeError("generate returned string")
-        return output
-    except TypeError:
-        return manual_generate(
-            model,
-            input_ids,
-            max_new_tokens,
-            do_sample,
-            temperature,
-            top_p,
-            eos_token_id,
-            [],
-        )
 
-
-def decode_response(tokenizer, output_ids, prompt_len):
-    gen_ids = output_ids[0, prompt_len:]
-    text = tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
-    return text, int(gen_ids.numel())
-
-
-
-
-
-def get_head_outputs(model, tokens, layers):
-    with t.no_grad():
-        _, cache = model.run_with_cache(tokens)
-    outputs = {}
-    for layer in layers:
-        hook_name = f"blocks.{layer}.attn.hook_z"
-        outputs[layer] = cache[hook_name].clone()
-    return outputs
-
-
-def patch_head_hook(layer, head, source_attn):
-    def hook_fn(attn_output, hook):
-        seq_len = min(attn_output.shape[1], source_attn[layer].shape[1])
-        attn_output[:, :seq_len, head, :] = source_attn[layer][:, :seq_len, head, :]
-        return attn_output
-
-    return hook_fn
 
 
 def generate_with_intervention(model, prompt_ids, source_attn_by_layer, critical_heads, eos_token_id):
@@ -118,7 +51,6 @@ def generate_with_intervention(model, prompt_ids, source_attn_by_layer, critical
         fwd_hooks=hooks,
     )
 
-
 def compute_layer_rankings(exp2_results):
     layer_avg = {}
     for result in exp2_results:
@@ -127,7 +59,6 @@ def compute_layer_rankings(exp2_results):
             layer_avg.setdefault(layer, []).append(vals["token_change"])
     averaged = {layer: sum(changes) / len(changes) for layer, changes in layer_avg.items()}
     return sorted(averaged.items(), key=lambda x: x[1])
-
 
 def compute_head_scores(head_level_results) -> Dict[Tuple[int, int], float]:
     head_scores = {}
@@ -145,7 +76,6 @@ def compute_head_scores(head_level_results) -> Dict[Tuple[int, int], float]:
             if changes:
                 head_scores[(layer, int(head_key))] = float(sum(changes) / len(changes))
     return head_scores
-
 
 def select_strategies(exp2_results, head_level_results):
     layer_rankings = compute_layer_rankings(exp2_results)
@@ -173,7 +103,6 @@ def select_strategies(exp2_results, head_level_results):
         "diverse_layers": diverse_heads,
         "original_top3": original_top3,
     }
-
 
 def assess_strategy(model, tokenizer, problems, heads, label):
     print("\n" + "=" * 70)
@@ -305,7 +234,6 @@ def assess_strategy(model, tokenizer, problems, heads, label):
         "detailed_results": results,
     }
 
-
 def main():
     print("\n" + "=" * 70)
     print("Quality measurement v2")
@@ -369,7 +297,6 @@ def main():
 
     print("\nBEST STRATEGY:", best["strategy"])
     print("Verdict:", best["summary"]["verdict"])
-
 
 if __name__ == "__main__":
     t.set_grad_enabled(False)
